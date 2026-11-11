@@ -20,17 +20,24 @@ codex plugin marketplace add MuhammadYM/brainbreak && codex plugin add brainbrea
 
 ## Start using Brainbreak
 
-1. Open a new agent session. In the Codex CLI, type `/hooks` and trust the Brainbreak hooks.
-2. Send your first coding prompt. Brainbreak asks about interests, a nickname, and weekly updates, one question at a time.
-3. Answer each question, or send `brainbreak skip all` to start as @guest with all topics and weekly updates off.
+Open a new session and send a coding prompt. In the Codex CLI, trust the Brainbreak hooks with `/hooks` first. Brainbreak starts with all topics and weekly updates off.
 
-Once Brainbreak says **All set!**, send a coding prompt for a suggestion or type `brainbreak next` to get one right away.
+## Pick your interests
+
+Type `brainbreak interests` in chat. Brainbreak creates `~/.config/brainbreak/interests.txt` and shows the path. Open it in your editor and keep one topic per line. For example:
+
+```text
+coding
+math
+```
+
+Choose from `coding`, `design`, `science`, and `math`. Both agents use your edits on the next card. Type `brainbreak next` to try it. Clear or delete the file to return to your saved topics.
 
 | Type in chat | What it does |
 | --- | --- |
 | `brainbreak --help` | Show all commands. |
-| `brainbreak setup` | Resume setup or see your current settings. |
-| `brainbreak skip` | Keep the default for the current question. |
+| `brainbreak interests` | Find your interests file. |
+| `brainbreak setup` | See your settings or change your nickname and weekly updates. |
 | `brainbreak done <id>` | Mark a card finished. Find its ID on the card. |
 | `brainbreak leaderboard` | See your weekly progress and estimated scroll time replaced. |
 
