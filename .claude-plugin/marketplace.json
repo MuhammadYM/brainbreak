@@ -1,0 +1,16 @@
+{
+  "name": "brainbreak",
+  "owner": {
+    "name": "Brainbreak"
+  },
+  "plugins": [
+    {
+      "name": "brainbreak",
+      "source": "./",
+      "description": "Short reads and videos for coding breaks."
+    }
+  ],
+  "metadata": {
+    "description": "Brainbreak for Claude Code."
+  }
+}

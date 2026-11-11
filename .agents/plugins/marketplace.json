@@ -1,0 +1,20 @@
+{
+  "name": "brainbreak",
+  "interface": {
+    "displayName": "Brainbreak"
+  },
+  "plugins": [
+    {
+      "name": "brainbreak",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

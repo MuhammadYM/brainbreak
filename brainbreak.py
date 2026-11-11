@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Brainbreak prototype: local queue, optional weekly public feed refresh."""
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import sqlite3
+import subprocess
+import sys
+import time
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+import xml.etree.ElementTree as ET
+
+TOPICS = {
+    "coding": ("https://martinfowler.com/feed.atom", [
+        ("Refactoring: Improving the Design of Existing Code", "https://martinfowler.com/books/refactoring.html", "read", 5),
+        ("Inventing on Principle", "https://www.youtube.com/watch?v=PUv66718DII", "watch", 55),
+        ("Things You Should Never Do, Part I", "https://www.joelonsoftware.com/2000/04/06/things-you-should-never-do-part-i/", "read", 7),
+    ]),
+    "design": ("https://www.smashingmagazine.com/feed/", [
+        ("10 Usability Heuristics", "https://www.nngroup.com/articles/ten-usability-heuristics/", "read", 10),
+        ("The Shape of Design: Introduction", "https://shapeofdesignbook.com/chapters/00-introduction/", "read", 5),
+        ("The Principle of Proximity", "https://www.nngroup.com/articles/gestalt-proximity/", "read", 5),
+    ]),
+    "science": ("https://www.quantamagazine.org/feed/", [
+        ("The Feynman Lectures: Atoms in Motion", "https://www.feynmanlectures.caltech.edu/I_01.html", "read", 18),
+        ("Quanta's Cosmology Archive", "https://www.quantamagazine.org/tag/cosmology/", "read", 8),
+        ("The Pale Blue Dot", "https://science.nasa.gov/resource/voyager-1s-pale-blue-dot/", "read", 4),
+    ]),
+    "math": ("https://www.quantamagazine.org/mathematics/feed/", [
+        ("Essence of Linear Algebra: Vectors", "https://www.3blue1brown.com/lessons/vectors", "watch", 10),
+        ("But What Is a Fourier Series?", "https://www.3blue1brown.com/lessons/fourier-series", "watch", 25),
+        ("An Introduction to Proofs", "https://www.whitman.edu/mathematics/higher_math_online/section01.01.html", "read", 8),
+    ]),
+}
+# Private local state. Override for demos and testing.
+DATA = Path(os.environ.get("BRAINBREAK_DATA") or os.environ.get("PLUGIN_DATA")
+            or os.environ.get("CLAUDE_PLUGIN_DATA") or Path.home() / ".local/share/brainbreak")
+WEEK = 7 * 86400
+TIP = ("Pick topics: brainbreak setup <nickname> <coding|design|science|math> [...] "
+       "[--feeds]. Use --feeds to opt into a weekly public feed refresh.")
+
+
+def db():
+    DATA.mkdir(parents=True, exist_ok=True, mode=0o700)
+    conn = sqlite3.connect(DATA / "queue.sqlite3", timeout=0.35, isolation_level="IMMEDIATE")
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS cards (
+            id TEXT PRIMARY KEY, topic TEXT, title TEXT, url TEXT UNIQUE,
+            kind TEXT, minutes INTEGER, source TEXT, shown INTEGER, done INTEGER
+        );
+    """)
+    return conn
+
+
+def get(conn, key, default=None):
+    row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row[0] if row else default
+
+
+def put(conn, key, value):
+    conn.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, str(value)))
+
+
+def add(conn, topic, title, url, kind, minutes, source):
+    conn.execute("INSERT OR IGNORE INTO cards VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+                 (hashlib.sha256(url.encode()).hexdigest()[:10], topic, title, url, kind, minutes, source))
+
+
+def now():
+    return int(time.time())
+
+
+def start_worker(conn):
+    if get(conn, "feeds") == "1" and now() - int(get(conn, "attempt", 0)) >= WEEK:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "refresh"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def read_feed(url):
+    request = Request(url, headers={"User-Agent": "Brainbreak/0.1 (weekly RSS reader)"})
+    with urlopen(request, timeout=5) as response:
+        data = response.read(1_000_001)
+    if len(data) > 1_000_000 or re.search(br"<!\s*(?:DOCTYPE|ENTITY)\b", data, re.I):
+        raise ValueError("Unsupported feed")
+    root = ET.fromstring(data)
+    for item in (node for node in root.iter() if node.tag.split("}")[-1] in ("entry", "item")):
+        title = next((node.text for node in item if node.tag.split("}")[-1] == "title"), None)
+        links = (node for node in item if node.tag.split("}")[-1] == "link")
+        link = next((node.get("href") or node.text for node in links
+                     if node.get("rel", "alternate") == "alternate"), None)
+        title = "".join(c for c in (title or "") if c.isprintable())
+        title = " ".join(title.split())[:125]
+        if not title or not link or not re.fullmatch(r"https://[^\s<>]+", link) or len(link) > 350:
+            continue
+        parsed = urlsplit(link)
+        if parsed.hostname and not parsed.username and parsed.hostname.removeprefix("www.") == urlsplit(url).hostname.removeprefix("www."):
+            yield title, link
+
+
+def refresh(conn):
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if get(conn, "feeds") != "1":
+            return "Feeds off. Add --feeds during setup to opt in."
+        if now() - int(get(conn, "attempt", 0)) < WEEK:
+            return "Weekly cache active. No requests made."
+        put(conn, "attempt", now())
+        topics = json.loads(get(conn, "topics"))
+    from itertools import islice
+    from concurrent.futures import ThreadPoolExecutor
+
+    def fetch(topic):
+        try:
+            return list(islice(read_feed(TOPICS[topic][0]), 4))
+        except (OSError, ET.ParseError, ValueError):
+            return []
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        batches = list(pool.map(fetch, topics))
+    with conn:
+        count = 0
+        if get(conn, "feeds") == "1":
+            active = json.loads(get(conn, "topics"))
+            for topic, items in zip(topics, batches):
+                if topic in active:
+                    for title, url in items:
+                        before = conn.total_changes
+                        add(conn, topic, title, url, "read", 6, "feed")
+                        count += conn.total_changes - before
+            put(conn, "last_result", f"Last refresh: {count} new links.")
+    return f"{count} new links. Queue works offline for the next seven days."
+
+
+def next_card(conn, automatic=False):
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        topics = json.loads(get(conn, "topics", "[]"))
+        if not topics:
+            if automatic and get(conn, "setup_hint"):
+                return ""
+            if automatic:
+                put(conn, "setup_hint", 1)
+            return TIP
+        if automatic and now() - int(get(conn, "last_card", 0)) < 600:
+            return ""
+        placeholders = ",".join("?" for _ in topics)
+        row = conn.execute(f"""SELECT id, title, url, kind, minutes FROM cards
+            WHERE done IS NULL AND topic IN ({placeholders})
+            ORDER BY shown IS NOT NULL, shown, minutes > 20, RANDOM() LIMIT 1""", topics).fetchone()
+        if row is None:
+            return "" if automatic else "Queue finished. Add topics or wait for the next refresh."
+        key, title, url, kind, minutes = row
+        conn.execute("UPDATE cards SET shown=? WHERE id=?", (now(), key))
+        put(conn, "last_card", now())
+        return (f"Brainbreak · {kind} · ~{minutes} min\n{title}\n{url}\n"
+                f"Finished? brainbreak done {key}")
+
+
+def leaderboard(conn):
+    name = get(conn, "name")
+    if not name:
+        return TIP
+    local = dt.datetime.now().astimezone()
+    monday = (local - dt.timedelta(days=local.weekday())).date()
+    cutoff = int(dt.datetime.combine(monday, dt.time()).timestamp())
+    count, minutes = conn.execute(
+        "SELECT count(*), coalesce(sum(minutes),0) FROM cards WHERE done>=?", (cutoff,)).fetchone()
+    return (f"Brainbreak · personal leaderboard · since Monday\n"
+            f"@{name} · {count} finished · ~{minutes} min learning\n"
+            f"~{minutes} min of scrolling potentially replaced (based on item lengths).")
+
+
+def run(conn, args):
+    parser = argparse.ArgumentParser(prog="brainbreak")
+    commands = parser.add_subparsers(dest="command", required=True)
+    setup = commands.add_parser("setup")
+    setup.add_argument("nickname")
+    setup.add_argument("topics", nargs="+", choices=list(TOPICS))
+    setup.add_argument("--feeds", action="store_true")
+    done = commands.add_parser("done")
+    done.add_argument("id")
+    for cmd in ("next", "leaderboard", "refresh"):
+        commands.add_parser(cmd)
+    opts = parser.parse_args(args)
+    if opts.command == "setup":
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{2,24}", opts.nickname):
+            return "Nickname: 2–24 letters, numbers, underscores, or hyphens."
+        topics = list(dict.fromkeys(opts.topics))
+        with conn:
+            put(conn, "name", opts.nickname)
+            put(conn, "topics", json.dumps(topics))
+            put(conn, "feeds", int(opts.feeds))
+            for topic in topics:
+                for card in TOPICS[topic][1]:
+                    add(conn, topic, *card, "starter")
+        start_worker(conn)
+        return f"Ready, @{opts.nickname}. Topics: {', '.join(topics)}.\n" + next_card(conn)
+    if opts.command == "done":
+        with conn:
+            updated = conn.execute("UPDATE cards SET done=? WHERE id=? AND shown IS NOT NULL AND done IS NULL",
+                                   (now(), opts.id)).rowcount
+        return "Marked finished. Try brainbreak leaderboard." if updated else "Unknown or already finished card."
+    return {"next": next_card, "leaderboard": leaderboard, "refresh": refresh}[opts.command](conn)
+
+
+def hook(conn, mode, host):
+    payload = json.load(sys.stdin)
+    if mode == "hook-start":
+        start_worker(conn)
+        return
+    prompt = (payload.get("prompt") or "").strip()
+    command = re.fullmatch(r"/?leaderboard|/brainbreak:leaderboard|/?brainbreak(?:\s+(.+))?", prompt, re.I)
+    if command:
+        args = command.group(1)
+        try:
+            if args and shlex.split(args)[0:1] == ["refresh"]:
+                start_worker(conn)
+                message = (get(conn, "last_result", "Waiting for first refresh.") + " Weekly refresh only."
+                           if get(conn, "feeds") == "1" else "Feeds off. Add --feeds during setup to opt in.")
+            else:
+                message = run(conn, shlex.split(args) if args else ["leaderboard" if "leaderboard" in prompt.lower() else "next"])
+        except (SystemExit, ValueError):
+            message = "Brainbreak commands: setup, next, done <id>, leaderboard, refresh.\n" + TIP
+        # Command belongs to the plugin. Block the normal turn and return its result.
+        if host == "claude":
+            print(json.dumps({
+                "decision": "block",
+                "reason": message,
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "suppressOriginalPrompt": True,
+                },
+            }))
+        else:
+            print(json.dumps({"systemMessage": message, "continue": False, "stopReason": message}))
+    else:
+        message = next_card(conn, automatic=True)
+        if message:
+            print(json.dumps({"systemMessage": message}))
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    mode = args[0] if args else ""
+    if mode in ("hook-start", "hook-prompt"):
+        try:
+            hook(db(), mode, args[1] if len(args) > 1 else "codex")
+        except (OSError, ValueError, sqlite3.Error):
+            pass  # Never interrupt a coding prompt if local state is unavailable.
+    else:
+        print(run(db(), args))

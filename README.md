@@ -1,0 +1,78 @@
+# Brainbreak · Codex and Claude Code prototype
+
+When you send a coding prompt, Brainbreak offers a read or video from your queue while your coding agent works. The prototype tests whether one timely suggestion can replace reaching for your phone.
+
+## Install from GitHub
+
+Run the commands for your coding agent in a terminal with access to this repository.
+
+**Claude Code**
+
+```sh
+claude plugin marketplace add MuhammadYM/brainbreak
+claude plugin install brainbreak@brainbreak
+```
+
+**Codex**
+
+```sh
+codex plugin marketplace add MuhammadYM/brainbreak
+codex plugin add brainbreak@brainbreak
+```
+
+Start a new session. In Codex, review and trust the hooks using `/hooks`. In either agent, send `brainbreak setup sam coding math` to get your first card.
+
+## Try a local checkout
+
+From this folder, with Python 3.9+:
+
+```sh
+python3 brainbreak.py setup sam coding math
+python3 brainbreak.py leaderboard
+```
+
+This terminal preview uses its own local profile. Set `BRAINBREAK_DATA` to a scratch directory if you want to keep it isolated.
+
+## Install from a local checkout in Codex
+
+From this folder:
+
+```sh
+codex plugin marketplace add "$PWD"
+codex plugin add brainbreak@brainbreak
+```
+
+Start a new Codex session and review/trust Brainbreak's two hooks (in CLI, use `/hooks`). In Codex desktop you can also restart, open Plugins, and install **Brainbreak** from **Brainbreak**. Python 3.9+ must be on the hook's PATH.
+
+## Install from a local checkout in Claude Code
+
+From this folder:
+
+```sh
+claude plugin marketplace add "$PWD"
+claude plugin install brainbreak@brainbreak
+```
+
+Start a new Claude Code session. For a one-session preview, run `claude --plugin-dir "$PWD"` instead. Claude Code registers `/brainbreak:leaderboard` in its command menu.
+
+## Chat commands
+
+Use these in either host:
+
+| Message | Result |
+| --- | --- |
+| `brainbreak setup sam coding math` | Set a local nickname and topics. Choose from coding, design, science, math. |
+| `brainbreak setup sam coding math --feeds` | Also opt into fetching public feeds. |
+| `brainbreak next` | Get a card immediately. |
+| `brainbreak done <id>` | Log a finished card. Its ID appears on the card. |
+| `brainbreak leaderboard` | Show this week's personal totals. In Claude Code use `/brainbreak:leaderboard`. In Codex try `/leaderboard`. |
+| `brainbreak refresh` | Check or start a due refresh. |
+
+## How it works
+
+- Built-in articles and videos work immediately. Install the plugin to enable automatic suggestions. Suggestions appear at most once per 10 minutes on regular prompts. Brainbreak never fetches content during a regular prompt.
+- With feeds enabled, setup and new Codex sessions can start a background refresh. It checks one public feed per chosen topic, at most once per rolling seven days, even if a fetch fails. The app needn't stay open on a timer; the next session starts any due refresh. Changing interests updates the starter queue immediately.
+- A local SQLite file stores the nickname, interests, queue, and completions. Each host uses its own profile by default. To share a profile, launch both hosts with `BRAINBREAK_DATA` set to the same absolute path. No email, account, API key, model calls, or public rankings. Feed publishers get ordinary requests, never your prompts or nickname.
+- The leaderboard counts cards you mark finished since Monday. Time estimates come from card lengths. Scroll time replaced assumes you would otherwise have scrolled for the same amount of time.
+
+To stop suggestions, disable Brainbreak in your host's plugin manager.
