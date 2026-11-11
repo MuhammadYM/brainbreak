@@ -52,6 +52,9 @@ HELP = """Brainbreak commands
   brainbreak done <id>        Mark a card finished
   brainbreak leaderboard      Show this week's progress
   brainbreak setup            Change your interests, nickname, or feed settings
+  brainbreak answer <value>   Answer the current setup question
+  brainbreak skip             Keep the default for this question
+  brainbreak skip all         Keep defaults for remaining questions
   brainbreak refresh          Check for weekly feed updates
   brainbreak --help           Show this guide"""
 
@@ -177,6 +180,67 @@ def save_preferences(conn, name, topics, feeds):
     seed_cards(conn, topics)
 
 
+ONBOARDING_QUESTIONS = (
+    f"Which topics interest you? Send brainbreak answer followed by any of: {', '.join(TOPICS)}. Default: all.",
+    "What nickname should appear on your leaderboard? Send brainbreak answer <nickname> (2–24 letters, numbers, _ or -). Default: guest.",
+    "Fetch fresh links weekly? Send brainbreak answer yes or brainbreak answer no. Default: no.",
+)
+
+
+def onboarding_question(step):
+    return (f"Brainbreak setup · {step + 1}/{len(ONBOARDING_QUESTIONS)}\n"
+            f"{ONBOARDING_QUESTIONS[step]}\n"
+            "Send brainbreak skip for the default, or brainbreak skip all to finish now.")
+
+
+def offer_onboarding(conn, automatic):
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        draft = get(conn, "onboarding")
+        if draft:
+            return "" if automatic else onboarding_question(json.loads(draft)["step"])
+        if get(conn, "topics"):
+            return None
+        draft = {"step": 0, "name": DEFAULT_NAME, "topics": list(TOPICS), "feeds": False}
+        put(conn, "onboarding", json.dumps(draft))
+        return onboarding_question(0)
+
+
+def answer_onboarding(conn, args):
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        saved = get(conn, "onboarding")
+        if not saved:
+            return "No setup question is open. Type brainbreak setup to see your preferences."
+        draft = json.loads(saved)
+        step = draft["step"]
+        if args[0] == "answer":
+            answer = " ".join(args[1:]).strip()
+            if step == 0:
+                topics = list(dict.fromkeys(answer.lower().replace(",", " ").split()))
+                if not topics or any(topic not in TOPICS for topic in topics):
+                    return onboarding_question(step)
+                draft["topics"] = topics
+            elif step == 1:
+                if not re.fullmatch(NICKNAME_PATTERN, answer):
+                    return onboarding_question(step)
+                draft["name"] = answer
+            else:
+                if answer.lower() not in ("yes", "no"):
+                    return onboarding_question(step)
+                draft["feeds"] = answer.lower() == "yes"
+        elif args not in (["skip"], ["skip", "all"]):
+            return onboarding_question(step)
+        draft["step"] += 1
+        if args != ["skip", "all"] and draft["step"] < len(ONBOARDING_QUESTIONS):
+            put(conn, "onboarding", json.dumps(draft))
+            return onboarding_question(draft["step"])
+        save_preferences(conn, draft["name"], draft["topics"], draft["feeds"])
+        conn.execute("DELETE FROM settings WHERE key='onboarding'")
+    start_worker(conn)
+    return ALL_SET
+
+
 def apply_installer_preferences(conn, host):
     try:
         settings = json.loads((SETUP_DATA / f"setup-{host}.json").read_text())
@@ -191,6 +255,7 @@ def apply_installer_preferences(conn, host):
         conn.execute("BEGIN IMMEDIATE")
         if revision != get(conn, f"installer_revision_{host}"):
             save_preferences(conn, name, topics, feeds)
+            conn.execute("DELETE FROM settings WHERE key='onboarding'")
             put(conn, f"installer_revision_{host}", revision)
 
 
@@ -234,6 +299,10 @@ def leaderboard(conn):
 
 
 def run(conn, args):
+    if args == ["setup"]:
+        return offer_onboarding(conn, automatic=False) or setup_questions(conn)
+    if args and args[0] in ("answer", "skip"):
+        return answer_onboarding(conn, args)
     if args in (["setup", "--help"], ["setup", "-h"]):
         return setup_questions(conn)
     if args == ["help"] or "--help" in args or "-h" in args:
@@ -266,6 +335,7 @@ def run(conn, args):
             topics = list(dict.fromkeys(topics)) or json.loads(get(conn, "topics", json.dumps(list(TOPICS))))
             feeds = get(conn, "feeds") == "1" if opts.feeds is None else opts.feeds
             save_preferences(conn, name, topics, feeds)
+            conn.execute("DELETE FROM settings WHERE key='onboarding'")
         start_worker(conn)
         return f"Ready, @{name}. Topics: {', '.join(topics)}. Feeds: {'on' if feeds else 'off'}.\n{ALL_SET}\n" + next_card(conn)
     if opts.command == "done":
@@ -308,7 +378,9 @@ def hook(conn, mode, host):
         else:
             print(json.dumps({"systemMessage": message, "continue": False, "stopReason": message}))
     else:
-        message = next_card(conn, automatic=True)
+        message = offer_onboarding(conn, automatic=True)
+        if message is None:
+            message = next_card(conn, automatic=True)
         if message:
             print(json.dumps({"systemMessage": message}))
 

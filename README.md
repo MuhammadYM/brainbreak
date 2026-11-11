@@ -19,7 +19,7 @@ Start a new agent session after setup. In Codex, review and trust the hooks usin
 
 ## Install directly from the marketplace
 
-Use these commands if you want to start with the defaults and configure Brainbreak later.
+Install from your agent’s marketplace to answer the setup questions in chat.
 
 **Claude Code**
 
@@ -35,7 +35,7 @@ codex plugin marketplace add MuhammadYM/brainbreak
 codex plugin add brainbreak@brainbreak
 ```
 
-Start a new session. In Codex, review and trust the hooks using `/hooks`. Send a regular coding prompt to get your first card. You can start as @guest with a mix of topics and public feed updates off. Send `brainbreak setup` whenever you want to personalize it.
+Start a new session. In Codex, review and trust the hooks using `/hooks`. Your first coding prompt still runs and Brainbreak shows question 1 of 3. Answer with `brainbreak answer <value>`, skip a question with `brainbreak skip`, or finish with `brainbreak skip all`. Skipping keeps the defaults for the remaining questions. Send `brainbreak setup` to see your current question again.
 
 ## Try a local checkout
 
@@ -78,7 +78,10 @@ Use these in either host:
 | Message | Result |
 | --- | --- |
 | `brainbreak --help` | See the commands and what they do. |
-| `brainbreak setup` | See the optional questions and your current settings. |
+| `brainbreak setup` | Show your current question or view your saved settings. |
+| `brainbreak answer <value>` | Answer the current question. |
+| `brainbreak skip` | Keep the default for this question. |
+| `brainbreak skip all` | Finish setup with defaults for the remaining questions. |
 | `brainbreak setup --topics coding math --nickname sam` | Answer either or both questions to change your preferences. |
 | `brainbreak setup --feeds` | Opt into weekly public feeds. Use `--no-feeds` to turn them off. |
 | `brainbreak next` | Get a card immediately. |
