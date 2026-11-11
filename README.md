@@ -20,14 +20,15 @@ codex plugin marketplace add MuhammadYM/brainbreak
 codex plugin add brainbreak@brainbreak
 ```
 
-Start a new session. In Codex, review and trust the hooks using `/hooks`. In either agent, send `brainbreak setup sam coding math` to get your first card.
+Start a new session. In Codex, review and trust the hooks using `/hooks`. Send a regular coding prompt to get your first card. You can start as @guest with a mix of topics and public feed updates off. Send `brainbreak setup` whenever you want to personalize it.
 
 ## Try a local checkout
 
 From this folder, with Python 3.9+:
 
 ```sh
-python3 brainbreak.py setup sam coding math
+python3 brainbreak.py next
+python3 brainbreak.py setup
 python3 brainbreak.py leaderboard
 ```
 
@@ -61,8 +62,9 @@ Use these in either host:
 
 | Message | Result |
 | --- | --- |
-| `brainbreak setup sam coding math` | Set a local nickname and topics. Choose from coding, design, science, math. |
-| `brainbreak setup sam coding math --feeds` | Also opt into fetching public feeds. |
+| `brainbreak setup` | See the optional questions and your current settings. |
+| `brainbreak setup --topics coding math --nickname sam` | Answer either or both questions to change your preferences. |
+| `brainbreak setup --feeds` | Opt into weekly public feeds. Use `--no-feeds` to turn them off. |
 | `brainbreak next` | Get a card immediately. |
 | `brainbreak done <id>` | Log a finished card. Its ID appears on the card. |
 | `brainbreak leaderboard` | Show this week's personal totals. In Claude Code use `/brainbreak:leaderboard`. In Codex try `/leaderboard`. |

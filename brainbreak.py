@@ -42,8 +42,23 @@ TOPICS = {
 DATA = Path(os.environ.get("BRAINBREAK_DATA") or os.environ.get("PLUGIN_DATA")
             or os.environ.get("CLAUDE_PLUGIN_DATA") or Path.home() / ".local/share/brainbreak")
 WEEK = 7 * 86400
-TIP = ("Pick topics: brainbreak setup <nickname> <coding|design|science|math> [...] "
-       "[--feeds]. Use --feeds to opt into a weekly public feed refresh.")
+DEFAULT_NAME = "guest"
+SETUP_INVITE = "Try this card, or send brainbreak setup to pick your interests."
+
+
+def setup_questions(conn):
+    topics = ", ".join(json.loads(get(conn, "topics", json.dumps(list(TOPICS)))))
+    name = get(conn, "name", DEFAULT_NAME)
+    feeds = "on" if get(conn, "feeds") == "1" else "off"
+    return (
+        "Brainbreak setup · optional\n"
+        f"What interests you? {', '.join(TOPICS)}. Current: {topics}.\n"
+        f"What nickname should appear on your leaderboard? Current: @{name}.\n"
+        f"Want weekly updates from public feeds? Current: {feeds}.\n"
+        "Reply with the settings you want to change. For example:\n"
+        "brainbreak setup --topics coding math --nickname sam --feeds\n"
+        "Use --no-feeds to turn updates off, or send brainbreak next to skip."
+    )
 
 
 def db():
@@ -139,16 +154,21 @@ def refresh(conn):
     return f"{count} new links. Queue works offline for the next seven days."
 
 
+def seed_cards(conn, topics):
+    for topic in topics:
+        for card in TOPICS[topic][1]:
+            add(conn, topic, *card, "starter")
+
+
 def next_card(conn, automatic=False):
     with conn:
         conn.execute("BEGIN IMMEDIATE")
-        topics = json.loads(get(conn, "topics", "[]"))
-        if not topics:
-            if automatic and get(conn, "setup_hint"):
-                return ""
-            if automatic:
-                put(conn, "setup_hint", 1)
-            return TIP
+        saved_topics = get(conn, "topics")
+        topics = json.loads(saved_topics) if saved_topics else list(TOPICS)
+        if not saved_topics:
+            seed_cards(conn, topics)
+            put(conn, "topics", json.dumps(topics))
+        first_card = get(conn, "last_card") is None
         if automatic and now() - int(get(conn, "last_card", 0)) < 600:
             return ""
         placeholders = ",".join("?" for _ in topics)
@@ -160,14 +180,15 @@ def next_card(conn, automatic=False):
         key, title, url, kind, minutes = row
         conn.execute("UPDATE cards SET shown=? WHERE id=?", (now(), key))
         put(conn, "last_card", now())
-        return (f"Brainbreak · {kind} · ~{minutes} min\n{title}\n{url}\n"
+        card = (f"Brainbreak · {kind} · ~{minutes} min\n{title}\n{url}\n"
                 f"Finished? brainbreak done {key}")
+        if first_card and not get(conn, "name"):
+            card += "\n" + SETUP_INVITE
+        return card
 
 
 def leaderboard(conn):
-    name = get(conn, "name")
-    if not name:
-        return TIP
+    name = get(conn, "name", DEFAULT_NAME)
     local = dt.datetime.now().astimezone()
     monday = (local - dt.timedelta(days=local.weekday())).date()
     cutoff = int(dt.datetime.combine(monday, dt.time()).timestamp())
@@ -182,27 +203,36 @@ def run(conn, args):
     parser = argparse.ArgumentParser(prog="brainbreak")
     commands = parser.add_subparsers(dest="command", required=True)
     setup = commands.add_parser("setup")
-    setup.add_argument("nickname")
-    setup.add_argument("topics", nargs="+", choices=list(TOPICS))
-    setup.add_argument("--feeds", action="store_true")
+    setup.add_argument("nickname", nargs="?")
+    setup.add_argument("topics", nargs="*")
+    setup.add_argument("--nickname", dest="new_name")
+    setup.add_argument("--topics", dest="new_topics", nargs="+", choices=list(TOPICS))
+    setup.add_argument("--feeds", action=argparse.BooleanOptionalAction, default=None)
     done = commands.add_parser("done")
     done.add_argument("id")
     for cmd in ("next", "leaderboard", "refresh"):
         commands.add_parser(cmd)
     opts = parser.parse_args(args)
     if opts.command == "setup":
-        if not re.fullmatch(r"[a-zA-Z0-9_-]{2,24}", opts.nickname):
+        nickname = opts.new_name or opts.nickname
+        topics = opts.new_topics or opts.topics
+        if nickname is None and not topics and opts.feeds is None:
+            return setup_questions(conn)
+        if nickname is not None and not re.fullmatch(r"[a-zA-Z0-9_-]{2,24}", nickname):
             return "Nickname: 2–24 letters, numbers, underscores, or hyphens."
-        topics = list(dict.fromkeys(opts.topics))
+        if any(topic not in TOPICS for topic in topics):
+            return f"Choose from: {', '.join(TOPICS)}."
         with conn:
-            put(conn, "name", opts.nickname)
+            conn.execute("BEGIN IMMEDIATE")
+            name = nickname or get(conn, "name", DEFAULT_NAME)
+            topics = list(dict.fromkeys(topics)) or json.loads(get(conn, "topics", json.dumps(list(TOPICS))))
+            feeds = get(conn, "feeds") == "1" if opts.feeds is None else opts.feeds
+            put(conn, "name", name)
             put(conn, "topics", json.dumps(topics))
-            put(conn, "feeds", int(opts.feeds))
-            for topic in topics:
-                for card in TOPICS[topic][1]:
-                    add(conn, topic, *card, "starter")
+            put(conn, "feeds", int(feeds))
+            seed_cards(conn, topics)
         start_worker(conn)
-        return f"Ready, @{opts.nickname}. Topics: {', '.join(topics)}.\n" + next_card(conn)
+        return f"Ready, @{name}. Topics: {', '.join(topics)}. Feeds: {'on' if feeds else 'off'}.\n" + next_card(conn)
     if opts.command == "done":
         with conn:
             updated = conn.execute("UPDATE cards SET done=? WHERE id=? AND shown IS NOT NULL AND done IS NULL",
@@ -228,7 +258,7 @@ def hook(conn, mode, host):
             else:
                 message = run(conn, shlex.split(args) if args else ["leaderboard" if "leaderboard" in prompt.lower() else "next"])
         except (SystemExit, ValueError):
-            message = "Brainbreak commands: setup, next, done <id>, leaderboard, refresh.\n" + TIP
+            message = "Brainbreak commands: setup, next, done <id>, leaderboard, refresh.\n" + setup_questions(conn)
         # Command belongs to the plugin. Block the normal turn and return its result.
         if host == "claude":
             print(json.dumps({
