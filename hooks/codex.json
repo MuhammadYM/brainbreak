@@ -1,6 +1,26 @@
 {
   "hooks": {
-    "SessionStart": [{"hooks": [{"type": "command", "command": "python3 \"${PLUGIN_ROOT}/brainbreak.py\" hook-start", "timeout": 3}]}],
-    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 \"${PLUGIN_ROOT}/brainbreak.py\" hook-prompt", "timeout": 3}]}]
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/brainbreak.py\" hook-start",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/brainbreak.py\" hook-prompt",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
   }
 }

@@ -2,9 +2,24 @@
 
 When you send a coding prompt, Brainbreak offers a read or video from your queue while your coding agent works. The prototype tests whether one timely suggestion can replace reaching for your phone.
 
-## Install from GitHub
+## Install with guided setup
 
-Run the commands for your coding agent in a terminal with access to this repository.
+Clone the repository and run the installer for your agent. Python 3.9+ is required.
+
+```sh
+gh repo clone MuhammadYM/brainbreak
+cd brainbreak
+python3 install.py claude
+# For Codex, use: python3 install.py codex
+```
+
+After installing, Brainbreak asks for topics, a nickname, and whether to fetch fresh links weekly, one at a time. Press Enter or type `skip` at any question. Add `--defaults` to skip all three. Defaults are all topics, @guest, and feeds off.
+
+Start a new agent session after setup. In Codex, review and trust the hooks using `/hooks`. Send a regular prompt for a card or type `brainbreak --help` for commands. Rerunning the installer applies the new choices at the next session start and keeps completed cards.
+
+## Install directly from the marketplace
+
+Use these commands if you want to start with the defaults and configure Brainbreak later.
 
 **Claude Code**
 
@@ -62,6 +77,7 @@ Use these in either host:
 
 | Message | Result |
 | --- | --- |
+| `brainbreak --help` | See the commands and what they do. |
 | `brainbreak setup` | See the optional questions and your current settings. |
 | `brainbreak setup --topics coding math --nickname sam` | Answer either or both questions to change your preferences. |
 | `brainbreak setup --feeds` | Opt into weekly public feeds. Use `--no-feeds` to turn them off. |

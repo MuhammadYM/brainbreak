@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/brainbreak.py\" hook-start",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/brainbreak.py\" hook-start claude",
             "timeout": 3
           }
         ]
