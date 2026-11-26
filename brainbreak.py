@@ -11,6 +11,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -45,16 +46,17 @@ DATA = Path(os.environ.get("BRAINBREAK_DATA") or os.environ.get("PLUGIN_DATA")
 INTERESTS_FILE = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "brainbreak/interests.txt"
 WEEK = 7 * 86400
 DEFAULT_NAME = "guest"
-SETUP_INVITE = "Want different topics? Type brainbreak interests to get your editable file."
+INTERESTS_HINT = "Change anytime by saying ‘change my Brainbreak interests’."
 NICKNAME_PATTERN = r"[a-zA-Z0-9_-]{2,24}"
-ALL_SET = "All set! Send a coding prompt for a card, or type brainbreak --help for commands."
 HELP = """Brainbreak commands
   brainbreak next             Show a card now
-  brainbreak done <id>        Mark a card finished
+  brainbreak done             Finish the latest recommendation
+  brainbreak done --url <url> Finish a specific recommendation
   brainbreak leaderboard      Show this week's progress
-  brainbreak interests        Find your editable interests file
-  brainbreak setup            Change your nickname or feed settings
-  brainbreak setup guided     Start optional guided setup
+  brainbreak interests        Choose your interests
+  brainbreak interests <topics> Save coding, design, science, math, or everything
+  brainbreak setup            Choose your interests
+  brainbreak setup --nickname sam --feeds  Optional nickname and weekly updates
   brainbreak answer <value>   Answer the current setup question
   brainbreak skip             Keep the default for this question
   brainbreak skip all         Keep defaults for remaining questions
@@ -86,35 +88,49 @@ def active_topics(conn):
     return topics or saved_topics(conn)
 
 
-def interests(conn):
-    try:
-        INTERESTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with INTERESTS_FILE.open("x", encoding="utf-8") as file:
-            file.write(f"# Keep one topic per line. Options: {', '.join(TOPICS)}.\n")
-            file.write("\n".join(saved_topics(conn)) + "\n")
-    except FileExistsError:
-        pass
-    except OSError:
-        return f"Could not create {INTERESTS_FILE}. Check folder permissions."
-    _, error = read_interests()
-    return (f"Edit your interests in {INTERESTS_FILE}\n"
-            f"Active topics: {', '.join(active_topics(conn))}. "
-            "Keep one topic per line. Edits apply to the next card."
-            + (f"\n{error} Using saved topics for now." if error else ""))
+def parse_topics(answer):
+    topics = list(dict.fromkeys(answer.lower().replace(",", " ").split()))
+    if topics in (["everything"], ["all"]):
+        return list(TOPICS)
+    return topics if topics and all(topic in TOPICS for topic in topics) else None
+
+
+def save_interests(conn, topics):
+    # Keep the shared file authoritative, including when hooks use a host-specific DB.
+    INTERESTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=INTERESTS_FILE.parent,
+                                     delete=False) as file:
+        path = Path(file.name)
+        try:
+            file.write("\n".join(topics) + "\n")
+            file.flush()
+            path.replace(INTERESTS_FILE)
+        finally:
+            path.unlink(missing_ok=True)
+    put(conn, "topics", json.dumps(topics))
+    seed_cards(conn, topics)
+
+
+def interests(conn, answer=None):
+    if answer is None:
+        return setup_questions(conn)
+    topics = parse_topics(answer)
+    if topics is None:
+        return "Choose coding, design, science, math, or everything. You can pick more than one."
+    with conn:
+        save_interests(conn, topics)
+        conn.execute("DELETE FROM settings WHERE key='onboarding'")
+    return (f"Saved: {' + '.join(topic.title() for topic in topics)}.\n\n"
+            + next_card(conn) + f"\n\n{INTERESTS_HINT}")
 
 
 def setup_questions(conn):
     topics = ", ".join(active_topics(conn))
-    name = get(conn, "name", DEFAULT_NAME)
-    feeds = "on" if get(conn, "feeds") == "1" else "off"
     return (
-        "Brainbreak setup · optional\n"
-        f"Active topics: {topics}. Type brainbreak interests to edit them.\n"
-        f"What nickname should appear on your leaderboard? Current: @{name}.\n"
-        f"Want weekly updates from public feeds? Current: {feeds}.\n"
-        "Reply with the settings you want to change. For example:\n"
-        "brainbreak setup --nickname sam --feeds\n"
-        "Use --no-feeds to turn updates off, or send brainbreak next to skip."
+        "What are you interested in?\n"
+        "Coding · Design · Science · Math · Everything\n"
+        "Pick one or more.\n"
+        f"Current interests: {topics}."
     )
 
 
@@ -224,64 +240,15 @@ def save_preferences(conn, name, topics, feeds):
     seed_cards(conn, topics)
 
 
-ONBOARDING_QUESTIONS = (
-    f"Which topics interest you? Send brainbreak answer followed by any of: {', '.join(TOPICS)}. Default: all.",
-    "What nickname should appear on your leaderboard? Send brainbreak answer <nickname> (2–24 letters, numbers, _ or -). Default: guest.",
-    "Fetch fresh links weekly? Send brainbreak answer yes or brainbreak answer no. Default: no.",
-)
-
-
-def onboarding_question(step):
-    return (f"Brainbreak setup · {step + 1}/{len(ONBOARDING_QUESTIONS)}\n"
-            f"{ONBOARDING_QUESTIONS[step]}\n"
-            "Send brainbreak skip for the default, or brainbreak skip all to finish now.")
-
-
 def start_onboarding(conn):
-    with conn:
-        conn.execute("BEGIN IMMEDIATE")
-        saved = get(conn, "onboarding")
-        if saved:
-            return onboarding_question(json.loads(saved)["step"])
-        draft = {"step": 0, "name": get(conn, "name", DEFAULT_NAME),
-                 "topics": saved_topics(conn), "feeds": get(conn, "feeds") == "1"}
-        put(conn, "onboarding", json.dumps(draft))
-        return onboarding_question(0)
+    return setup_questions(conn)
 
 
 def answer_onboarding(conn, args):
-    with conn:
-        conn.execute("BEGIN IMMEDIATE")
-        saved = get(conn, "onboarding")
-        if not saved:
-            return "No setup question is open. Type brainbreak setup guided to begin."
-        draft = json.loads(saved)
-        step = draft["step"]
-        if args[0] == "answer":
-            answer = " ".join(args[1:]).strip()
-            if step == 0:
-                topics = list(dict.fromkeys(answer.lower().replace(",", " ").split()))
-                if not topics or any(topic not in TOPICS for topic in topics):
-                    return onboarding_question(step)
-                draft["topics"] = topics
-            elif step == 1:
-                if not re.fullmatch(NICKNAME_PATTERN, answer):
-                    return onboarding_question(step)
-                draft["name"] = answer
-            else:
-                if answer.lower() not in ("yes", "no"):
-                    return onboarding_question(step)
-                draft["feeds"] = answer.lower() == "yes"
-        elif args not in (["skip"], ["skip", "all"]):
-            return onboarding_question(step)
-        draft["step"] += 1
-        if args != ["skip", "all"] and draft["step"] < len(ONBOARDING_QUESTIONS):
-            put(conn, "onboarding", json.dumps(draft))
-            return onboarding_question(draft["step"])
-        save_preferences(conn, draft["name"], draft["topics"], draft["feeds"])
-        conn.execute("DELETE FROM settings WHERE key='onboarding'")
-    start_worker(conn)
-    return ALL_SET
+    # Preserve older command syntax without requiring a hook-managed draft.
+    if args in (["skip"], ["skip", "all"]):
+        return interests(conn, " ".join(active_topics(conn)))
+    return interests(conn, " ".join(args[1:]))
 
 
 def apply_installer_preferences(conn, host):
@@ -305,7 +272,6 @@ def apply_installer_preferences(conn, host):
 def next_card(conn, automatic=False):
     with conn:
         conn.execute("BEGIN IMMEDIATE")
-        first_card = get(conn, "last_card") is None
         if automatic and now() - int(get(conn, "last_card", 0)) < 600:
             return ""
         topics = active_topics(conn)
@@ -319,28 +285,61 @@ def next_card(conn, automatic=False):
         key, title, url, kind, minutes = row
         conn.execute("UPDATE cards SET shown=? WHERE id=?", (now(), key))
         put(conn, "last_card", now())
-        card = (f"Brainbreak · {kind} · ~{minutes} min\n{title}\n{url}\n"
-                f"Finished? brainbreak done {key}")
-        if first_card:
-            card += "\n" + SETUP_INVITE
-        return card
+        put(conn, "current_card", key)
+        return (f"Brainbreak · {kind} · ~{minutes} min\n{title}\n{url}\n"
+                'Finished? Just say “I’m done”.')
+
+
+def weekly_totals(conn):
+    local = dt.datetime.now().astimezone()
+    monday = (local - dt.timedelta(days=local.weekday())).date()
+    cutoff = int(dt.datetime.combine(monday, dt.time()).timestamp())
+    return conn.execute(
+        "SELECT count(*), coalesce(sum(minutes),0) FROM cards WHERE done>=?", (cutoff,)).fetchone()
 
 
 def leaderboard(conn):
     name = get(conn, "name", DEFAULT_NAME)
-    local = dt.datetime.now().astimezone()
-    monday = (local - dt.timedelta(days=local.weekday())).date()
-    cutoff = int(dt.datetime.combine(monday, dt.time()).timestamp())
-    count, minutes = conn.execute(
-        "SELECT count(*), coalesce(sum(minutes),0) FROM cards WHERE done>=?", (cutoff,)).fetchone()
+    count, minutes = weekly_totals(conn)
     return (f"Brainbreak · personal leaderboard · since Monday\n"
             f"@{name} · {count} finished · ~{minutes} min learning\n"
             f"~{minutes} min of scrolling potentially replaced (based on item lengths).")
 
 
+def current_card(conn):
+    key = get(conn, "current_card")
+    if key:
+        return conn.execute("SELECT id, title, url, done FROM cards WHERE id=? AND shown IS NOT NULL", (key,)).fetchone()
+    # Older installations did not record an explicit current card. Avoid guessing on timestamp ties.
+    rows = conn.execute("""SELECT id, title, url, done, shown FROM cards
+        WHERE shown IS NOT NULL ORDER BY shown DESC LIMIT 2""").fetchall()
+    if not rows or (len(rows) > 1 and rows[0][4] == rows[1][4]):
+        return None
+    return rows[0][:4]
+
+
+def complete(conn, key=None, url=None):
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if key or url:
+            field, value = ("id", key) if key else ("url", url)
+            row = conn.execute(f"SELECT id, title, url, done FROM cards WHERE {field}=? AND shown IS NOT NULL",
+                               (value,)).fetchone()
+        else:
+            row = current_card(conn)
+        if row is None:
+            return "No clear recommendation to finish. Ask for a Brainbreak recommendation or tell me which one you finished."
+        key, title, _, done = row
+        if done is not None:
+            return f'Already finished: {title}. Your progress is unchanged.'
+        conn.execute("UPDATE cards SET done=? WHERE id=? AND done IS NULL", (now(), key))
+        count, minutes = weekly_totals(conn)
+    return f"Finished: {title}.\nThis week: {count} finished · ~{minutes} min learning."
+
+
 def run(conn, args):
-    if args == ["interests"]:
-        return interests(conn)
+    if args and args[0] == "interests":
+        return interests(conn, " ".join(args[1:]) if len(args) > 1 else None)
     if args == ["setup", "guided"]:
         return start_onboarding(conn)
     if args == ["setup"]:
@@ -360,7 +359,10 @@ def run(conn, args):
     setup.add_argument("--topics", dest="new_topics", nargs="+", choices=list(TOPICS))
     setup.add_argument("--feeds", action=argparse.BooleanOptionalAction, default=None)
     done = commands.add_parser("done")
-    done.add_argument("id")
+    target = done.add_mutually_exclusive_group()
+    target.add_argument("id", nargs="?")
+    target.add_argument("--url")
+    commands.add_parser("current", help="Inspect the latest recommendation without changing it")
     for cmd in ("next", "leaderboard", "refresh"):
         commands.add_parser(cmd)
     opts = parser.parse_args(args)
@@ -376,17 +378,20 @@ def run(conn, args):
         with conn:
             conn.execute("BEGIN IMMEDIATE")
             name = nickname or get(conn, "name", DEFAULT_NAME)
-            topics = list(dict.fromkeys(topics)) or saved_topics(conn)
+            selected_topics = list(dict.fromkeys(topics))
+            topics = selected_topics or active_topics(conn)
             feeds = get(conn, "feeds") == "1" if opts.feeds is None else opts.feeds
             save_preferences(conn, name, topics, feeds)
+            if selected_topics:
+                save_interests(conn, selected_topics)
             conn.execute("DELETE FROM settings WHERE key='onboarding'")
         start_worker(conn)
-        return f"Ready, @{name}. Topics: {', '.join(active_topics(conn))}. Feeds: {'on' if feeds else 'off'}.\n{ALL_SET}\n" + next_card(conn)
+        return f"Ready, @{name}. Topics: {', '.join(active_topics(conn))}. Feeds: {'on' if feeds else 'off'}.\n\n" + next_card(conn)
     if opts.command == "done":
-        with conn:
-            updated = conn.execute("UPDATE cards SET done=? WHERE id=? AND shown IS NOT NULL AND done IS NULL",
-                                   (now(), opts.id)).rowcount
-        return "Marked finished. Try brainbreak leaderboard." if updated else "Unknown or already finished card."
+        return complete(conn, opts.id, opts.url)
+    if opts.command == "current":
+        row = current_card(conn)
+        return json.dumps(dict(zip(("id", "title", "url", "done"), row)) if row else None)
     return {"next": next_card, "leaderboard": leaderboard, "refresh": refresh}[opts.command](conn)
 
 
@@ -397,6 +402,12 @@ def hook(conn, mode, host):
         start_worker(conn)
         return
     prompt = (payload.get("prompt") or "").strip()
+    # Let the setup skill handle the conversation, even when hooks are enabled.
+    if re.fullmatch(r"/?brainbreak(?::|\s+)(?:setup|interests|complete)(?:\s+.*)?", prompt, re.I):
+        return
+    # Preserve conversational context for the completion skill; do not replace the card first.
+    if re.match(r"(?:(?:i['’]m|i am|i['’]ve|i have|i)\s+)?(?:done|finished)\b", prompt, re.I):
+        return
     command = re.fullmatch(r"/?leaderboard|/brainbreak:leaderboard|/?brainbreak(?:\s+(.+))?", prompt, re.I)
     if command:
         args = command.group(1)
@@ -436,4 +447,8 @@ if __name__ == "__main__":
         except (OSError, ValueError, sqlite3.Error):
             pass  # Never interrupt a coding prompt if local state is unavailable.
     else:
-        print(run(db(), args))
+        try:
+            print(run(db(), args))
+        except (OSError, ValueError, sqlite3.Error) as error:
+            print(f"Brainbreak could not save or load your settings: {error}", file=sys.stderr)
+            sys.exit(1)
