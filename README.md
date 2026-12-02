@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/brainbreak-banner.png" alt="Brainbreak banner: dotted ASCII-style brain on a dark navy background" width="100%">
+</p>
+
 # Brainbreak
 
 Get a short article or video while Claude Code or Codex works. Pick your interests once, then use your reading queue during coding breaks.
